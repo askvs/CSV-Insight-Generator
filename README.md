@@ -207,25 +207,6 @@ The agent operates in a **multi-step tool-calling loop** — it can reason, writ
 
 ---
 
-## 🎬 Demo
-
-A short GIF of the application makes the repository much more engaging.
-
-After adding your recording as:
-
-```text
-assets/demo.gif
-```
-
-place this below the section:
-
-<div align="center">
-
-<img src="./assets/demo.gif" alt="CSV Insight Generator Demo" width="90%"/>
-
-</div>
-
----
 
 ## 📝 License
 
@@ -247,13 +228,11 @@ This project was developed as part of the **SURE ProEd Generative AI Internship*
 <img src="https://img.shields.io/badge/GitHub-askvs-181717?style=flat-square&logo=github&logoColor=white"/>
 </a>
 
-<br/><br/>
+<br/>
 
 **Course:** Generative AI — SURE ProEd
 **Batch:** G6 GenAI
 **Internship:** March 2026 – September 2026
-
-<br/>
 
 <a href="https://github.com/sure-trust/VIKASH-SHARMA-g6-gen-ai">
 <img src="https://img.shields.io/badge/🎓%20SURE%20PROED%20INTERNSHIP-View%20Repository-1D4ED8?style=for-the-badge&logo=github&logoColor=white"/>
