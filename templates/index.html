@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0F1117">
   <title>CSV & Multi-Dataset Insight Agent — AI Data Studio</title>
   <meta name="description" content="Autonomous data intelligence engine that writes and executes Python code in a secure sandbox, generates interactive Plotly charts, and synthesizes 5-section executive reports.">
 
@@ -40,19 +41,30 @@
       </div>
       <div class="brand-titles">
         <div class="brand-name-wrap">
-          <h1 class="brand-title">CSV & Multi-Dataset Insight Agent</h1>
+          <h1 class="brand-title">
+            <span class="brand-title-full">CSV &amp; Multi-Dataset Insight Agent</span>
+            <span class="brand-title-short">CSV Insight Agent</span>
+          </h1>
         </div>
         <p class="brand-sub">Autonomous Python Sandbox Execution • Interactive Plotly Analytics • Board-Ready Briefings</p>
       </div>
     </div>
 
-    <div class="header-right">
-      <div class="connection-pill" id="agentConnectionStatus">
-        <span class="pulse-dot"></span>
-        <span class="pill-text">Groq AI Active</span>
+    <div class="header-right" id="headerRight">
+      <div class="connection-pill" id="agentConnectionStatus" role="status" aria-live="polite">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span class="pill-text">Agent Online</span>
       </div>
 
-      <div class="header-actions">
+      <button type="button" class="header-menu-btn" id="btnHeaderMenu" aria-label="Open actions menu" aria-haspopup="true" aria-expanded="false" aria-controls="headerActionsMenu">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+          <circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+          <circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+        </svg>
+      </button>
+
+      <div class="header-actions" id="headerActionsMenu">
         <button class="btn btn-secondary btn-sm" id="btnExportPdf" title="Download formal 5-section executive report (ReportLab PDF)" disabled>
           <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
@@ -130,7 +142,7 @@
           <div class="uploaded-files-list" id="uploadedFilesList">
             <!-- Dynamically populated with loaded files and delete buttons -->
           </div>
-          <button type="button" class="btn-compact-add" id="btnCompactAdd" title="Upload additional or replacement datasets">
+          <button type="button" class="btn-compact-add" id="btnCompactAdd" title="Upload additional or replacement datasets" aria-label="Upload additional or replacement datasets">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="12" y1="5" x2="12" y2="19"/>
               <line x1="5" y1="12" x2="19" y2="12"/>
@@ -213,11 +225,11 @@
         <div class="table-pagination-footer" id="tablePaginationFooter">
           <span class="pagination-info" id="paginationInfo">Showing 1-25 of 0</span>
           <div class="pagination-btns">
-            <button class="btn btn-icon-sm" id="btnPagePrev" title="Previous page" disabled>
+            <button class="btn btn-icon-sm" id="btnPagePrev" title="Previous page" aria-label="Previous page" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
             </button>
             <span class="page-current" id="pageCurrentIndicator">1</span>
-            <button class="btn btn-icon-sm" id="btnPageNext" title="Next page" disabled>
+            <button class="btn btn-icon-sm" id="btnPageNext" title="Next page" aria-label="Next page" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
             </button>
           </div>
@@ -240,7 +252,9 @@
           </div>
           <h2 class="welcome-title">What would you like to investigate today?</h2>
           <p class="welcome-desc">
-            Drop one or more datasets on the left. The AI agent writes and executes Python in a sandboxed sandbox environment, computes aggregations, crafts interactive Plotly visuals, and delivers formal executive briefings.
+            <span class="only-desktop">Drop one or more datasets on the left.</span>
+            <span class="only-mobile">Open the <strong>Data</strong> tab and upload your datasets.</span>
+            The AI agent writes and executes Python in a sandboxed environment, computes aggregations, crafts interactive Plotly visuals, and delivers formal executive briefings.
           </p>
 
           <div class="prompt-starters-grid">
@@ -287,10 +301,11 @@
             <textarea
               id="questionInput"
               class="chat-textarea"
+              aria-label="Ask a question about your data"
               placeholder="Ask an analytical question or request a visualization... (Press Enter to send, Shift+Enter for new line)"
               rows="1"
             ></textarea>
-            <button type="submit" class="btn btn-primary btn-send" id="btnSend" title="Send question">
+            <button type="submit" class="btn btn-primary btn-send" id="btnSend" title="Send question" aria-label="Send question">
               <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="22" y1="2" x2="11" y2="13"/>
                 <polygon points="22 2 15 22 11 13 2 9 22 2"/>
@@ -308,8 +323,31 @@
 
   </main>
 
+  <!-- Screen-reader live region for agent status announcements -->
+  <div class="sr-only" id="srAnnouncer" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Mobile bottom tab bar: switches between Data and Chat views -->
+  <nav class="mobile-tabbar" id="mobileTabbar" aria-label="Workspace views">
+    <button type="button" class="tabbar-btn" id="tabDataView" data-view="data" aria-label="Data view">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <ellipse cx="12" cy="5" rx="8" ry="3"/>
+        <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/>
+        <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>
+      </svg>
+      <span>Data</span>
+    </button>
+    <button type="button" class="tabbar-btn is-active" id="tabChatView" data-view="chat" aria-current="true" aria-label="Chat view">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        <path d="M8 9h8"/>
+        <path d="M8 13h5"/>
+      </svg>
+      <span>Chat</span>
+    </button>
+  </nav>
+
   <!-- Notification Toast Container -->
-  <div class="toast-container" id="toastContainer"></div>
+  <div class="toast-container" id="toastContainer" aria-live="polite" role="status"></div>
 
   <!-- Custom JavaScript Application Logic -->
   <script src="/static/js/app.js"></script>

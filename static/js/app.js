@@ -73,6 +73,28 @@
   const btnResetSession = document.getElementById('btnResetSession');
   const toastContainer = document.getElementById('toastContainer');
   const agentConnectionStatus = document.getElementById('agentConnectionStatus');
+  const headerRight = document.getElementById('headerRight');
+  const btnHeaderMenu = document.getElementById('btnHeaderMenu');
+  const headerActionsMenu = document.getElementById('headerActionsMenu');
+  const mobileTabbar = document.getElementById('mobileTabbar');
+  const srAnnouncer = document.getElementById('srAnnouncer');
+
+  // Status pill text swap with soft fade + screen-reader announcement
+  let pillSwapTimer = null;
+  function setPillText(text) {
+    if (!agentConnectionStatus) return;
+    const pillText = agentConnectionStatus.querySelector('.pill-text');
+    const changed = !!pillText && pillText.textContent !== text;
+    if (changed) {
+      clearTimeout(pillSwapTimer);
+      pillText.classList.add('is-swapping');
+      pillSwapTimer = setTimeout(() => {
+        pillText.textContent = text;
+        pillText.classList.remove('is-swapping');
+      }, 150);
+    }
+    if (changed && srAnnouncer) srAnnouncer.textContent = `Agent status: ${text}`;
+  }
 
   // Update UI components based on agent execution state
   function setAgentWorkingUI(isWorking) {
@@ -83,10 +105,10 @@
       btnSend.classList.add('is-loading');
       btnSend.setAttribute('title', 'Stop execution');
       btnSend.innerHTML = '<span class="btn-stop-icon" title="Stop execution"></span>';
+      btnSend.setAttribute('aria-label', 'Stop execution');
       if (agentConnectionStatus) {
         agentConnectionStatus.classList.add('is-busy');
-        const pillText = agentConnectionStatus.querySelector('.pill-text');
-        if (pillText) pillText.textContent = 'Agent Computing...';
+        setPillText('Agent Computing...');
       }
     } else {
       btnSend.classList.remove('is-loading');
@@ -97,10 +119,10 @@
           <polygon points="22 2 15 22 11 13 2 9 22 2"/>
         </svg>
       `;
+      btnSend.setAttribute('aria-label', 'Send question');
       if (agentConnectionStatus) {
         agentConnectionStatus.classList.remove('is-busy');
-        const pillText = agentConnectionStatus.querySelector('.pill-text');
-        if (pillText) pillText.textContent = 'Groq AI Active';
+        setPillText('Agent Online');
       }
     }
   }
@@ -115,6 +137,7 @@
     if (type === 'error') icon = '❌';
 
     toast.innerHTML = `<span>${icon}</span><span>${message}</span>`;
+    toast.addEventListener('click', () => toast.remove());
     toastContainer.appendChild(toast);
 
     setTimeout(() => {
@@ -131,6 +154,68 @@
     options.headers['X-Session-ID'] = sessionId;
     const res = await fetch(url, options);
     return res;
+  }
+
+  // Header overflow menu (mobile): toggle, outside click, Escape, item selection
+  function closeHeaderMenu() {
+    if (!headerRight || !btnHeaderMenu) return;
+    headerRight.classList.remove('menu-open');
+    btnHeaderMenu.setAttribute('aria-expanded', 'false');
+  }
+
+  if (btnHeaderMenu && headerRight) {
+    btnHeaderMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = headerRight.classList.toggle('menu-open');
+      btnHeaderMenu.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    });
+    document.addEventListener('click', (e) => {
+      if (headerRight.classList.contains('menu-open') && !headerRight.contains(e.target)) {
+        closeHeaderMenu();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeHeaderMenu();
+    });
+    if (headerActionsMenu) {
+      headerActionsMenu.addEventListener('click', (e) => {
+        if (e.target.closest('button')) closeHeaderMenu();
+      });
+    }
+  }
+
+  // Mobile bottom tab navigation: switch between Data and Chat views
+  const tabbarBtns = mobileTabbar ? Array.from(mobileTabbar.querySelectorAll('.tabbar-btn')) : [];
+
+  function setMobileView(view) {
+    document.body.dataset.mobileView = view;
+    tabbarBtns.forEach(btn => {
+      const isActive = btn.dataset.view === view;
+      btn.classList.toggle('is-active', isActive);
+      if (isActive) btn.setAttribute('aria-current', 'true');
+      else btn.removeAttribute('aria-current');
+    });
+  }
+
+  tabbarBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      setMobileView(btn.dataset.view);
+      if (btn.dataset.view === 'chat') scrollToBottom();
+    });
+  });
+  setMobileView('chat');
+
+  // Skeleton tiles shown while the first dataset is being profiled
+  function showIngestSkeleton() {
+    if (currentDatasets.length > 0) return;
+    metricsCard.style.display = 'flex';
+    tableCountTag.textContent = 'Ingesting…';
+    metricsGrid.innerHTML = Array.from({ length: 4 }).map(() => `
+      <div class="metric-tile is-skeleton">
+        <span class="skeleton-block skeleton-val"></span>
+        <span class="skeleton-block skeleton-lbl"></span>
+      </div>
+    `).join('');
   }
 
   // Initialize user session and restore state on page load
@@ -328,6 +413,12 @@
 
     uploadProgressBar.style.display = 'flex';
     progressLabel.textContent = `Ingesting & profiling ${files.length} dataset(s)...`;
+    showIngestSkeleton();
+    if (btnCompactAdd) {
+      btnCompactAdd.classList.add('is-loading');
+      const addLabel = btnCompactAdd.querySelector('span');
+      if (addLabel) addLabel.textContent = 'Uploading…';
+    }
 
     try {
       const res = await apiFetch('/api/upload', {
@@ -356,9 +447,17 @@
 
     } catch (err) {
       showToast(err.message, 'error');
+      if (currentDatasets.length === 0) {
+        metricsCard.style.display = 'none';
+      }
     } finally {
       uploadProgressBar.style.display = 'none';
       fileInput.value = '';
+      if (btnCompactAdd) {
+        btnCompactAdd.classList.remove('is-loading');
+        const addLabel = btnCompactAdd.querySelector('span');
+        if (addLabel) addLabel.textContent = 'Add File';
+      }
     }
   }
 
@@ -478,7 +577,10 @@
       // Populate table body rows
       if (data.rows && data.rows.length > 0) {
         dataGridBody.innerHTML = data.rows.map(row => {
-          return `<tr>${data.columns.map(col => `<td title="${escapeHtml(String(row[col] ?? ''))}">${escapeHtml(String(row[col] ?? ''))}</td>`).join('')}</tr>`;
+          return `<tr>${data.columns.map(col => {
+            const cellVal = escapeHtml(String(row[col] ?? ''));
+            return `<td data-label="${escapeHtml(col)}" title="${cellVal}">${cellVal}</td>`;
+          }).join('')}</tr>`;
         }).join('');
       } else {
         dataGridBody.innerHTML = `<tr><td colspan="${data.columns.length}" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No matching records found.</td></tr>`;
@@ -576,6 +678,7 @@
     // Append user message
     const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     appendUserMessage(question, nowStr);
+    setMobileView('chat');
 
     // Create Agent message container with live execution stepper
     const agentMsgCard = createAgentStreamingCard(nowStr);
@@ -934,7 +1037,6 @@
 
     if (data.type === 'status') {
       uiCard.updateStatus(data.message);
-      if (workingBannerText) workingBannerText.textContent = data.message;
       if (data.stage === 'reasoning') {
         uiCard.addLogEntry('🧠', data.message);
       } else if (data.stage === 'executing') {
@@ -944,17 +1046,14 @@
       }
     } else if (data.type === 'code') {
       uiCard.addLogEntry('💻', `Generated Step ${data.step} Python script`);
-      if (workingBannerText) workingBannerText.textContent = `Generated Step ${data.step} Python code...`;
     } else if (data.type === 'execution') {
       if (data.success) {
         let note = `Step ${data.step} execution successful.`;
         if (data.is_plotly) note += ' (Captured interactive Plotly chart)';
         else if (data.has_chart) note += ' (Captured visualization figure)';
         uiCard.addLogEntry('✅', note);
-        if (workingBannerText) workingBannerText.textContent = `Step ${data.step} executed successfully`;
       } else {
         uiCard.addLogEntry('⚠️', `Step ${data.step} error encountered, auto-correcting: ${data.error || 'Syntax error'}`);
-        if (workingBannerText) workingBannerText.textContent = `Self-healing error in Step ${data.step}...`;
       }
     } else if (data.type === 'final_answer') {
       setAgentWorkingUI(false);
@@ -1044,6 +1143,12 @@
   function enableExportButtons(enabled) {
     btnExportPdf.disabled = !enabled;
     btnExportNb.disabled = !enabled;
+    btnExportPdf.title = enabled
+      ? 'Download formal 5-section executive report (ReportLab PDF)'
+      : 'Upload a dataset to enable the PDF report';
+    btnExportNb.title = enabled
+      ? 'Download reproducible Jupyter Notebook (.ipynb)'
+      : 'Upload a dataset to enable the Jupyter notebook';
   }
 
   // PDF report and Jupyter notebook export handlers
@@ -1133,6 +1238,9 @@
       showToast('Failed to reset session: ' + err.message, 'error');
     }
   });
+
+  // Normalize disabled export button tooltips before session restore
+  enableExportButtons(false);
 
   // Kickoff session initialization
   initSession();
