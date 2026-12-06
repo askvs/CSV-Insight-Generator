@@ -88,6 +88,8 @@ No manual coding. No copy-pasting. Just insights.
 | **Executive PDF Reports**     | Download formal 5-section briefings with charts, findings, and executed code via ReportLab                                |
 | **Jupyter Notebook Export**   | Get a reproducible `.ipynb` notebook with all your analysis code and chart outputs                                        |
 | **Paginated Data Explorer**   | Browse loaded datasets with search, pagination, and per-table column inspection                                           |
+| **Dataset-Aware Suggestions** | Smart follow-up prompts generated from the active table's columns (top categories, distributions, correlations)           |
+| **Explorer CSV Export**       | Download the currently filtered table view as a UTF-8 CSV (Excel-friendly) with one click                                  |
 | **Session Persistence**       | Sessions survive server restarts through disk-backed pickle serialization                                                 |
 | **Cancellation Support**      | Stop a running analysis mid-flight without losing prior chat history                                                      |
 | **Automatic Fallback Charts** | If the agent doesn't generate a chart, an empirical baseline visualization is auto-created                                |

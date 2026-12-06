@@ -616,6 +616,14 @@ def delete_dataset(table_name: str):
     })
 
 
+def _filter_table_df(df: pd.DataFrame, search: str) -> pd.DataFrame:
+    """Case-insensitive, any-column substring filter shared by the explorer and CSV export."""
+    if not search:
+        return df
+    mask = df.astype(str).apply(lambda row: row.str.lower().str.contains(search, regex=False)).any(axis=1)
+    return df[mask]
+
+
 @app.route("/api/table/<path:table_name>", methods=["GET"])
 def get_table_data(table_name: str):
     """Returns paginated preview rows and stats for a specific loaded dataset."""
@@ -631,10 +639,7 @@ def get_table_data(table_name: str):
     page_size = min(100, max(5, int(request.args.get("page_size", 25))))
     search = request.args.get("search", "").strip().lower()
 
-    filtered_df = df
-    if search:
-        mask = df.astype(str).apply(lambda row: row.str.lower().str.contains(search, regex=False)).any(axis=1)
-        filtered_df = df[mask]
+    filtered_df = _filter_table_df(df, search)
 
     total_filtered = len(filtered_df)
     total_pages = max(1, (total_filtered + page_size - 1) // page_size)
@@ -658,6 +663,41 @@ def get_table_data(table_name: str):
         "dtypes": {col: str(dtype) for col, dtype in df.dtypes.items()},
         "rows": page_slice.to_dict(orient="records"),
     })
+
+
+@app.route("/api/export/table-csv", methods=["GET"])
+def export_table_csv():
+    """Downloads the currently filtered table as a UTF-8 CSV file (Excel-friendly BOM)."""
+    session_id = get_session_id_from_request()
+    sess = get_session(session_id)
+
+    table_name = request.args.get("table", "").strip()
+    if not table_name:
+        return jsonify({"error": "No table specified for CSV export."}), 400
+
+    dfs = sess.get("dfs") or {}
+    if table_name not in dfs:
+        return jsonify({"error": f"Table '{table_name}' not found in active session."}), 404
+
+    df = dfs[table_name]
+    search = request.args.get("search", "").strip().lower()
+
+    try:
+        filtered_df = _filter_table_df(df, search)
+        # utf-8-sig adds a BOM so Excel opens unicode CSVs correctly
+        csv_bytes = filtered_df.to_csv(index=False).encode("utf-8-sig")
+        base = os.path.splitext(table_name)[0] or "dataset"
+        filename = f"{base}_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            csv_bytes,
+            mimetype="text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Access-Control-Expose-Headers": "Content-Disposition",
+            },
+        )
+    except Exception as e:
+        return jsonify({"error": f"Failed to export CSV: {e!s}"}), 500
 
 
 @app.route("/api/chat", methods=["POST"])

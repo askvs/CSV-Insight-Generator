@@ -19,6 +19,8 @@
   let tableSearchDebounceTimer = null;
   let isAgentAnalyzing = false;
   let activeStreamReader = null;
+  let currentProfile = null;
+  let suggestedRotate = 0;
 
   // Configure Markdown rendering options
   if (typeof marked !== 'undefined') {
@@ -67,6 +69,11 @@
   const chatForm = document.getElementById('chatForm');
   const questionInput = document.getElementById('questionInput');
   const btnSend = document.getElementById('btnSend');
+  const suggestedQuestions = document.getElementById('suggestedQuestions');
+  const suggestedChips = document.getElementById('suggestedChips');
+  const btnRefreshSuggestions = document.getElementById('btnRefreshSuggestions');
+
+  const btnExportCsv = document.getElementById('btnExportCsv');
 
   const btnExportPdf = document.getElementById('btnExportPdf');
   const btnExportNb = document.getElementById('btnExportNb');
@@ -389,6 +396,7 @@
         metricsCard.style.display = 'none';
         tablePreviewCard.style.display = 'none';
         enableExportButtons(false);
+        renderSuggestedQuestions();
       }
     } catch (err) {
       showToast(err.message, 'error');
@@ -461,8 +469,161 @@
     }
   }
 
+  // Resolve the column profile for the currently active table (single or multi-dataset)
+  function getActiveColumns() {
+    if (!currentProfile) return {};
+    if (currentProfile.is_multi_dataset && currentProfile.datasets) {
+      const tbl = currentProfile.datasets[activeTableName]
+        || currentProfile.datasets[Object.keys(currentProfile.datasets)[0]];
+      return (tbl && tbl.columns) || {};
+    }
+    return currentProfile.columns || {};
+  }
+
+  // Classify a column so suggestions reference the most useful fields
+  function classifyColumn(info) {
+    const dt = String(info && info.dtype ? info.dtype : '').toLowerCase();
+    if (dt.includes('datetime') || dt.includes('date') || dt.includes('time')) return 'date';
+    const isNumeric = dt.includes('int') || dt.includes('float') || dt.includes('decimal')
+      || dt.includes('double') || (info && info.stats && info.stats.mean !== undefined);
+    if (isNumeric) return 'numeric';
+    return 'categorical';
+  }
+
+  // Build dataset-aware suggested questions from the active table's columns
+  function buildSuggestedQuestions() {
+    const cols = getActiveColumns();
+    const numeric = [];
+    const categorical = [];
+    const dates = [];
+
+    Object.keys(cols).forEach(name => {
+      const kind = classifyColumn(cols[name]);
+      if (kind === 'numeric') numeric.push(name);
+      else if (kind === 'date') dates.push(name);
+      else categorical.push(name);
+    });
+
+    const qs = [];
+
+    if (categorical.length && numeric.length) {
+      qs.push({
+        icon: '📊',
+        label: `Top ${categorical[0]} by ${numeric[0]}`,
+        prompt: `Which ${categorical[0]} has the highest total ${numeric[0]}? Generate a bar chart and explain the top performers.`
+      });
+      qs.push({
+        icon: '⚖️',
+        label: `Average ${numeric[0]} by ${categorical[0]}`,
+        prompt: `Show the average ${numeric[0]} for each ${categorical[0]}, ranked highest to lowest, with a chart.`
+      });
+    }
+
+    if (numeric.length) {
+      qs.push({
+        icon: '🔍',
+        label: `Distribution of ${numeric[0]}`,
+        prompt: `Analyze the distribution of ${numeric[0]}, including outliers, skew, and summary statistics, with a visualization.`
+      });
+    }
+
+    if (numeric.length >= 2) {
+      qs.push({
+        icon: '🔗',
+        label: `${numeric[0]} vs ${numeric[1]}`,
+        prompt: `What is the correlation between ${numeric[0]} and ${numeric[1]}? Show a scatter plot and interpret the relationship.`
+      });
+    }
+
+    if (dates.length && numeric.length) {
+      qs.push({
+        icon: '📈',
+        label: `${numeric[0]} over time`,
+        prompt: `Plot the trend of ${numeric[0]} over ${dates[0]} and highlight the key changes.`
+      });
+    }
+
+    if (categorical.length >= 2) {
+      qs.push({
+        icon: '🧩',
+        label: `${categorical[0]} vs ${categorical[1]}`,
+        prompt: `Compare ${categorical[1]} segments across ${categorical[0]} and identify the top-performing combinations.`
+      });
+    }
+
+    qs.push({
+      icon: '🧹',
+      label: 'Data quality check',
+      prompt: 'Check for missing values, duplicates, and data quality issues in this dataset, then summarize what I should fix.'
+    });
+
+    if (!qs.length) {
+      return [
+        { icon: '📊', label: 'Trend analysis', prompt: 'What are the key trends, patterns, and correlations in this dataset? Generate an interactive chart breakdown.' },
+        { icon: '🔍', label: 'Outlier audit', prompt: 'Analyze the distribution and detect anomalies, extreme outliers, or skew across numeric variables.' },
+        { icon: '🧹', label: 'Data quality check', prompt: 'Check for missing values, duplicates, and data quality issues in this dataset, then summarize what I should fix.' }
+      ];
+    }
+
+    return qs;
+  }
+
+  // Render dataset-aware suggestion chips above the input (no-op when no data loaded)
+  function renderSuggestedQuestions() {
+    if (!suggestedQuestions || !suggestedChips) return;
+
+    if (!currentDatasets || currentDatasets.length === 0) {
+      suggestedQuestions.style.display = 'none';
+      suggestedChips.innerHTML = '';
+      return;
+    }
+
+    const all = buildSuggestedQuestions();
+    if (!all.length) {
+      suggestedQuestions.style.display = 'none';
+      return;
+    }
+
+    // Rotate through the list so the refresh button reveals different prompts
+    const visibleCount = Math.min(5, all.length);
+    const shown = [];
+    for (let i = 0; i < visibleCount; i++) {
+      shown.push(all[(i + suggestedRotate) % all.length]);
+    }
+
+    suggestedQuestions.style.display = 'flex';
+    suggestedChips.innerHTML = '';
+
+    shown.forEach(item => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'suggested-chip';
+      chip.title = item.prompt;
+      chip.innerHTML = `<span class="suggested-chip-icon">${item.icon}</span><span class="suggested-chip-label">${escapeHtml(item.label)}</span>`;
+      chip.addEventListener('click', () => {
+        questionInput.value = item.prompt;
+        questionInput.dispatchEvent(new Event('input'));
+        if (isAgentAnalyzing) {
+          showToast('Stop the current analysis before sending a new question.', 'info');
+          questionInput.focus();
+          return;
+        }
+        chatForm.dispatchEvent(new Event('submit'));
+      });
+      suggestedChips.appendChild(chip);
+    });
+  }
+
+  if (btnRefreshSuggestions) {
+    btnRefreshSuggestions.addEventListener('click', () => {
+      suggestedRotate += 1;
+      renderSuggestedQuestions();
+    });
+  }
+
   // Render dataset profile telemetry and summary cards
   function renderTelemetry(profile, tables, isMulti) {
+    currentProfile = profile || null;
     metricsCard.style.display = 'flex';
     tableCountTag.textContent = `${tables.length} Table${tables.length !== 1 ? 's' : ''}`;
 
@@ -548,12 +709,15 @@
         btn.classList.add('active');
         activeTableName = t.name;
         currentTablePage = 1;
+        suggestedRotate = 0;
+        renderSuggestedQuestions();
         loadTableData(t.name, 1);
       });
       tableTabList.appendChild(btn);
     });
 
     activeTableName = tables[0].name;
+    renderSuggestedQuestions();
   }
 
   async function loadTableData(tableName, page = 1, search = '') {
@@ -616,6 +780,57 @@
   btnPageNext.addEventListener('click', () => {
     loadTableData(activeTableName, currentTablePage + 1, tableSearchInput.value.trim());
   });
+
+  // Export the currently filtered table (active search applied) as a CSV download
+  if (btnExportCsv) {
+    btnExportCsv.addEventListener('click', async () => {
+      if (!activeTableName) {
+        showToast('No table selected to export.', 'error');
+        return;
+      }
+
+      btnExportCsv.disabled = true;
+      const search = tableSearchInput.value.trim();
+
+      try {
+        const res = await apiFetch(
+          `/api/export/table-csv?table=${encodeURIComponent(activeTableName)}&search=${encodeURIComponent(search)}`
+        );
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || 'Failed to export CSV.');
+        }
+
+        const blob = await res.blob();
+
+        let filename = `${activeTableName.replace(/\.[^.]+$/, '')}_export.csv`;
+        const disposition = res.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="?([^";]+)"?/i);
+        if (match) filename = match[1];
+
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.style.display = 'none';
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+        showToast(
+          search
+            ? `Exported filtered rows from "${activeTableName}" to CSV.`
+            : `Exported "${activeTableName}" to CSV.`,
+          'success'
+        );
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        btnExportCsv.disabled = false;
+      }
+    });
+  }
 
   // Chat interactions and real-time streaming execution
   // Auto-expand textarea
@@ -941,9 +1156,9 @@
 
               const figure = c.figure;
               figure.layout = figure.layout || {};
-              figure.layout.paper_bgcolor = figure.layout.paper_bgcolor || '#12141C';
-              figure.layout.plot_bgcolor = figure.layout.plot_bgcolor || '#12141C';
-              figure.layout.font = figure.layout.font || { family: 'Inter, sans-serif', color: '#9CA3AF', size: 11 };
+              figure.layout.paper_bgcolor = figure.layout.paper_bgcolor || '#FFFFFF';
+              figure.layout.plot_bgcolor = figure.layout.plot_bgcolor || '#FFFFFF';
+              figure.layout.font = figure.layout.font || { family: 'Inter, sans-serif', color: '#475569', size: 11 };
               figure.layout.margin = figure.layout.margin || { l: 50, r: 25, t: 40, b: 50 };
 
               Plotly.newPlot(plotDiv, figure.data, figure.layout, {
@@ -1223,10 +1438,13 @@
       
       // Reset local dataset and view state
       currentDatasets = [];
+      currentProfile = null;
+      suggestedRotate = 0;
       renderUploadedFileList([]);
       metricsCard.style.display = 'none';
       tablePreviewCard.style.display = 'none';
       enableExportButtons(false);
+      renderSuggestedQuestions();
 
       // Clear timeline keeping only welcome hero
       chatTimeline.innerHTML = '';

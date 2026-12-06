@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0F1117">
+  <meta name="theme-color" content="#FFFFFF">
   <title>CSV & Multi-Dataset Insight Agent — AI Data Studio</title>
   <meta name="description" content="Autonomous data intelligence engine that writes and executes Python code in a secure sandbox, generates interactive Plotly charts, and synthesizes 5-section executive reports.">
 
@@ -19,7 +19,7 @@
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 
   <!-- Highlight.js for Code Highlighting -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-light.min.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/python.min.js"></script>
 
@@ -213,6 +213,14 @@
             </svg>
             <input type="text" id="tableSearchInput" placeholder="Filter rows in active table..." class="search-input">
           </div>
+          <button type="button" class="btn-csv-export" id="btnExportCsv" title="Download the currently filtered table as CSV" aria-label="Export filtered table as CSV">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>CSV</span>
+          </button>
         </div>
 
         <div class="table-scroll-container" id="tableScrollContainer">
@@ -296,6 +304,11 @@
 
       <!-- Sticky Chat Input Bar -->
       <div class="input-dock" id="inputDock">
+        <div class="suggested-questions" id="suggestedQuestions" style="display: none;" aria-live="polite">
+          <span class="suggested-label"><span aria-hidden="true">✨</span> Suggested</span>
+          <div class="suggested-chips" id="suggestedChips"></div>
+          <button type="button" class="suggested-refresh" id="btnRefreshSuggestions" title="Show different suggestions" aria-label="Show different suggestions">↻</button>
+        </div>
         <form class="chat-input-form" id="chatForm">
           <div class="input-wrapper">
             <textarea
