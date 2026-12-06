@@ -1236,6 +1236,74 @@ html, body {
   animation: none !important;
 }
 
+.stepper-badge-error {
+  display: inline-block;
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background-color: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #DC2626;
+  text-transform: uppercase;
+  animation: none !important;
+}
+
+/* Visible agent failure notice (so errors are never silently swallowed) */
+.agent-error-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  background-color: var(--color-danger-bg);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-left: 3px solid var(--color-danger);
+  border-radius: 6px;
+}
+
+.agent-error-icon {
+  font-size: 1.2rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.agent-error-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.agent-error-body strong {
+  color: var(--color-danger);
+  font-size: 0.9rem;
+}
+
+.agent-error-body p {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.agent-error-body .agent-error-hint {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.agent-error-body .agent-error-retry {
+  align-self: flex-start;
+  margin-top: 0.15rem;
+}
+
+[data-theme="dark"] .agent-error-notice {
+  background-color: rgba(239, 68, 68, 0.12);
+  border-color: rgba(248, 113, 113, 0.35);
+  border-left-color: #F87171;
+}
+
 /* Stepper Spinner with animated bouncy wave */
 .stepper-spinner {
   display: none !important;

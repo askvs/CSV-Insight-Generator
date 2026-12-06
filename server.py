@@ -8,6 +8,7 @@ import queue
 import sys
 import threading
 import time
+import traceback
 import uuid
 from datetime import datetime
 from typing import Any
@@ -872,6 +873,7 @@ def chat_stream():
 
         except Exception as e:
             err_msg = f"Analysis error: {e!s}"
+            traceback.print_exc()
             sess["chat_log"].append({
                 "role": "agent",
                 "content": f"⚠️ {err_msg}",
@@ -918,7 +920,6 @@ def chat_stream():
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
         },
     )
 

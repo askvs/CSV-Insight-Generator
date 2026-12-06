@@ -21,6 +21,7 @@
   let activeStreamReader = null;
   let currentProfile = null;
   let suggestedRotate = 0;
+  let lastSubmittedQuestion = '';
 
   // Configure Markdown rendering options
   if (typeof marked !== 'undefined') {
@@ -999,6 +1000,7 @@
 
     const question = questionInput.value.trim();
     if (!question) return;
+    lastSubmittedQuestion = question;
 
     if (!currentDatasets || currentDatasets.length === 0) {
       showToast('Please upload a dataset (.csv, .xlsx, .json) before asking questions.', 'error');
@@ -1050,23 +1052,41 @@
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed || trimmed.startsWith(':')) continue; // keepalive or empty
+          if (!trimmed.startsWith('data:')) continue;
 
-          if (trimmed.startsWith('data:')) {
-            const jsonStr = trimmed.substring(5).trim();
-            try {
-              const eventData = JSON.parse(jsonStr);
-              handleStreamEvent(eventData, agentMsgCard);
-              if (eventData.type === 'final_answer' || eventData.type === 'done' || eventData.type === 'error') {
-                setAgentWorkingUI(false);
-              }
-              if (eventData.type === 'done') {
-                break;
-              }
-            } catch (jsonErr) {
-              console.warn('Error parsing SSE event JSON:', jsonErr, jsonStr);
-            }
+          const jsonStr = trimmed.substring(5).trim();
+          let eventData;
+          try {
+            eventData = JSON.parse(jsonStr);
+          } catch (jsonErr) {
+            console.warn('Skipping malformed SSE event JSON:', jsonErr, jsonStr.slice(0, 200));
+            continue;
+          }
+
+          try {
+            handleStreamEvent(eventData, agentMsgCard);
+          } catch (handlerErr) {
+            console.error('Error handling SSE event:', eventData && eventData.type, handlerErr);
+          }
+
+          if (eventData.type === 'final_answer' || eventData.type === 'done' || eventData.type === 'error') {
+            setAgentWorkingUI(false);
+          }
+          if (eventData.type === 'done') {
+            break;
           }
         }
+      }
+
+      // Flush a final buffered event that arrived without a trailing newline
+      if (buffer.trim().startsWith('data:')) {
+        const jsonStr = buffer.trim().substring(5).trim();
+        try {
+          handleStreamEvent(JSON.parse(jsonStr), agentMsgCard);
+        } catch (flushErr) {
+          console.warn('Error handling final buffered SSE event:', flushErr);
+        }
+        buffer = '';
       }
 
     } catch (err) {
@@ -1074,17 +1094,58 @@
       if (isAbort) {
         agentMsgCard.updateStatus('⏹️ Analysis stopped by user.', 'info');
       } else {
-        agentMsgCard.updateStatus(`❌ ${err.message}`, 'error');
+        agentMsgCard.showError(err.message || 'The analysis request failed.');
         showToast(err.message, 'error');
       }
     } finally {
       activeStreamReader = null;
       setAgentWorkingUI(false);
       agentMsgCard.finishStreaming();
+      // Safety net: never leave the user with a silent, empty answer bubble
+      if (!agentMsgCard.hasReport() && !agentMsgCard.hasError()) {
+        await recoverMissingAnswer(agentMsgCard);
+        agentMsgCard.finishStreaming();
+      }
       enableExportButtons(true);
       scrollToBottom();
     }
   });
+
+  // Safety net: if the live SSE stream ended without a rendered answer, pull the
+  // persisted result from the server so the user never sees a silent empty bubble.
+  async function recoverMissingAnswer(card) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await apiFetch('/api/session', { signal: controller.signal });
+      if (res.ok) {
+        const data = await res.json();
+        const log = Array.isArray(data.chat_log) ? data.chat_log : [];
+        for (let i = log.length - 1; i >= 0; i--) {
+          const entry = log[i];
+          if (entry.role === 'agent' || entry.role === 'assistant') {
+            const content = (entry.content || '').trim();
+            if (content) {
+              if (content.startsWith('⚠️')) {
+                card.showError(content.replace(/^⚠️\s*/, ''));
+                return;
+              }
+              card.renderReport(content);
+              if (entry.charts && entry.charts.length > 0) card.renderCharts(entry.charts);
+              if (entry.code && entry.code.length > 0) card.renderCodeAudit(entry.code);
+              return;
+            }
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Answer recovery failed:', e);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    card.showError('The analysis finished but the server did not return a written answer. Please try again.');
+  }
 
   // Message UI builders and chart renderers
   function appendUserMessage(text, timestamp) {
@@ -1172,6 +1233,8 @@
     const codeAuditWrapper = card.querySelector('#codeAuditWrapper');
 
     let logCount = 0;
+    let hasError = false;
+    let hasReport = false;
     stepperHeader.addEventListener('click', () => {
       if (stepperToggleIcon.style.display !== 'none') {
         const isHidden = stepperLog.style.display === 'none';
@@ -1208,7 +1271,7 @@
           stepperLiveBadge.className = 'stepper-badge-done';
           stepperLiveBadge.textContent = 'DONE';
         }
-        stepperToggleIcon.style.display = 'inline';
+        if (stepperToggleIcon) stepperToggleIcon.style.display = 'inline';
         stepperTitle.textContent = `✅ Analysis complete (${logCount} execution steps) • Click to expand`;
         stepperLog.style.display = 'none';
       },
@@ -1217,21 +1280,32 @@
         stepper.classList.remove('is-working');
         if (agentThinkingWave) agentThinkingWave.style.display = 'none';
         if (stepperSpinner) stepperSpinner.style.display = 'none';
+        // Never overwrite a visible failure with a success message
+        if (hasError) {
+          if (stepperLiveBadge) {
+            stepperLiveBadge.className = 'stepper-badge-error';
+            stepperLiveBadge.textContent = 'FAILED';
+          }
+          return;
+        }
         if (stepperLiveBadge) {
           stepperLiveBadge.className = 'stepper-badge-done';
           stepperLiveBadge.textContent = 'DONE';
         }
-        if (reportContent.style.display === 'block') {
-          stepperToggleIcon.style.display = 'inline';
+        if (hasReport) {
+          if (stepperToggleIcon) stepperToggleIcon.style.display = 'inline';
           stepperTitle.textContent = `✅ Analysis complete (${logCount} execution steps) • Click to expand`;
           stepperLog.style.display = 'none';
         } else {
-          stepperTitle.textContent = '✅ Analysis & computation complete';
+          stepperTitle.textContent = '⚠️ Analysis finished without a written answer';
         }
       },
       renderReport: (markdownText) => {
+        hasReport = true;
+        hasError = false;
         if (agentThinkingWave) agentThinkingWave.style.display = 'none';
         reportContent.style.display = 'block';
+        reportContent.classList.remove('report-error');
         reportContent.classList.add('report-animated');
         try {
           if (typeof marked !== 'undefined' && markdownText) {
@@ -1244,6 +1318,37 @@
           reportContent.textContent = markdownText || '';
         }
       },
+      showError: (message) => {
+        hasError = true;
+        const msg = (message && String(message).trim()) || 'The analysis could not be completed.';
+        if (agentThinkingWave) agentThinkingWave.style.display = 'none';
+        stepperTitle.textContent = '❌ Analysis failed';
+        reportContent.style.display = 'block';
+        reportContent.classList.remove('report-animated');
+        reportContent.classList.add('report-error');
+        reportContent.innerHTML = `
+          <div class="agent-error-notice">
+            <div class="agent-error-icon" aria-hidden="true">⚠️</div>
+            <div class="agent-error-body">
+              <strong>No answer was produced</strong>
+              <p>${escapeHtml(msg)}</p>
+              <p class="agent-error-hint">Check the server console and your GROQ_API_KEY, then try again.</p>
+              <button type="button" class="btn btn-secondary btn-sm agent-error-retry">Try again</button>
+            </div>
+          </div>`;
+        const retryBtn = reportContent.querySelector('.agent-error-retry');
+        if (retryBtn) {
+          retryBtn.addEventListener('click', () => {
+            if (!lastSubmittedQuestion) return;
+            questionInput.value = lastSubmittedQuestion;
+            questionInput.dispatchEvent(new Event('input'));
+            chatForm.dispatchEvent(new Event('submit'));
+          });
+        }
+        scrollToBottom();
+      },
+      hasReport: () => hasReport,
+      hasError: () => hasError,
       renderCharts: (charts) => {
         if (!charts || charts.length === 0) return;
         charts.forEach((c, idx) => {
@@ -1395,13 +1500,23 @@
       }
     } else if (data.type === 'final_answer') {
       setAgentWorkingUI(false);
-      uiCard.collapseStepper();
+      // Render the written answer first: optional UI (stepper, charts, code audit)
+      // must never be able to prevent the answer from appearing.
       uiCard.renderReport(data.answer);
-      if (data.charts && data.charts.length > 0) {
-        uiCard.renderCharts(data.charts);
+      try {
+        uiCard.collapseStepper();
+      } catch (stepperErr) {
+        console.warn('Failed to collapse stepper:', stepperErr);
       }
-      if (data.code && data.code.length > 0) {
-        uiCard.renderCodeAudit(data.code);
+      try {
+        if (data.charts && data.charts.length > 0) {
+          uiCard.renderCharts(data.charts);
+        }
+        if (data.code && data.code.length > 0) {
+          uiCard.renderCodeAudit(data.code);
+        }
+      } catch (extraErr) {
+        console.warn('Failed to render charts or code audit:', extraErr);
       }
       scrollToBottom();
     } else if (data.type === 'done') {
@@ -1409,9 +1524,8 @@
       uiCard.finishStreaming();
     } else if (data.type === 'error') {
       setAgentWorkingUI(false);
-      uiCard.updateStatus(`❌ ${data.error}`, 'error');
-      uiCard.addLogEntry('❌', data.error);
-      uiCard.finishStreaming();
+      uiCard.addLogEntry('❌', data.error || 'Unknown analysis error');
+      uiCard.showError(data.error);
     }
   }
 
@@ -1453,15 +1567,20 @@
   function appendAgentMessage(entry) {
     const card = createAgentStreamingCard(entry.timestamp || 'Just now');
     card.container.classList.remove('is-working');
-    card.finishStreaming();
     chatTimeline.appendChild(card.container);
-    card.renderReport(entry.answer);
-    if (entry.charts && entry.charts.length > 0) {
-      card.renderCharts(entry.charts);
+    const answer = (entry.answer || '').trim();
+    if (answer.startsWith('⚠️')) {
+      card.showError(answer.replace(/^⚠️\s*/, ''));
+    } else {
+      card.renderReport(entry.answer);
+      if (entry.charts && entry.charts.length > 0) {
+        card.renderCharts(entry.charts);
+      }
+      if (entry.code && entry.code.length > 0) {
+        card.renderCodeAudit(entry.code);
+      }
     }
-    if (entry.code && entry.code.length > 0) {
-      card.renderCodeAudit(entry.code);
-    }
+    card.finishStreaming();
   }
 
   function scrollToBottom() {
