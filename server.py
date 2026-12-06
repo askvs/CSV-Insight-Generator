@@ -5,6 +5,7 @@ import math
 import os
 import pickle
 import queue
+import re
 import sys
 import threading
 import time
@@ -41,7 +42,7 @@ except ImportError:
     go = None
     pio = None
 
-from src.agent import CSVInsightAgent
+from src.agent import DEFAULT_MODELS, CSVInsightAgent
 from src.notebook import generate_jupyter_notebook
 from src.profiler import (
     load_multiple_files,
@@ -473,6 +474,218 @@ def get_session_state():
         "is_truncated": sess.get("is_truncated", False),
         "chat_log": client_chat_log,
     })
+
+
+# ---------------------------------------------------------------------------
+# Dataset-aware suggested questions
+# ---------------------------------------------------------------------------
+
+_SUGGESTION_LINE_PREFIX = re.compile(r"^\s*(?:[-*•]|\d+\s*[.)])\s*")
+
+
+# Remove numbering, bullets and stray quotes from free-form model output
+def _parse_suggestion_lines(raw: str) -> list[str]:
+    if not raw:
+        return []
+
+    text = str(raw).strip()
+    lines = None
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            lines = [str(item) for item in parsed]
+        elif isinstance(parsed, dict) and isinstance(parsed.get("questions"), list):
+            lines = [str(item) for item in parsed["questions"]]
+    except Exception:
+        lines = None
+    if lines is None:
+        lines = text.splitlines()
+
+    questions = []
+    seen = set()
+    for line in lines:
+        clean = _SUGGESTION_LINE_PREFIX.sub("", str(line).strip())
+        clean = clean.strip().strip('"').strip("'").strip()
+        clean = re.sub(r"\s+", " ", clean)
+        if len(clean) < 10 or len(clean) > 240:
+            continue
+        lowered = clean.lower()
+        if lowered.startswith(("question", "here are", "suggestions")):
+            continue
+        if not clean.endswith("?"):
+            clean = clean.rstrip(".") + "?"
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        questions.append(clean)
+    return questions
+
+
+# Pick a fitting icon based on the intent of the generated question
+def _suggestion_icon(question: str) -> str:
+    q = question.lower()
+    if any(w in q for w in ("missing", "null", "duplicate", "data quality", "clean", "invalid")):
+        return "🧹"
+    if any(w in q for w in ("trend", "over time", "month", "year", "quarter", "growth", "changed", "evolved")):
+        return "📈"
+    if any(w in q for w in ("outlier", "distribution", "anomal", "extreme", "skew")):
+        return "🔍"
+    if any(w in q for w in ("correlation", "relationship", " vs ", "versus", "drive", "affect")):
+        return "🔗"
+    if any(w in q for w in ("compare", "segment", "across", "combination", "rank", "top", "share")):
+        return "📊"
+    return "✨"
+
+
+# Convert raw question strings into chip-ready items
+def _format_suggestion_items(questions: list[str]) -> list[dict]:
+    items = []
+    seen = set()
+    for question in questions or []:
+        text = str(question).strip()
+        if not text or text.lower() in seen:
+            continue
+        seen.add(text.lower())
+        label = text if len(text) <= 80 else text[:77].rstrip() + "..."
+        items.append({"icon": _suggestion_icon(text), "label": label, "prompt": text})
+        if len(items) >= 6:
+            break
+    return items
+
+
+# Build a compact, privacy-safe profile summary for the model (no raw rows)
+def _build_suggestion_prompt(sess: dict, dataset_name: str) -> str:
+    dfs = sess.get("dfs") or {}
+    df = dfs.get(dataset_name)
+    profile = sess.get("profile") or {}
+    table_profile = (profile.get("datasets") or {}).get(dataset_name) or profile
+    columns = table_profile.get("columns") or {}
+
+    lines = []
+    for col_name, info in list(columns.items())[:40]:
+        info = info or {}
+        detail = [
+            str(info.get("dtype", "")),
+            f"{info.get('n_unique', '?')} unique",
+            f"{info.get('null_pct', 0)}% missing",
+        ]
+        stats = info.get("stats") or {}
+        if stats:
+            stat_bits = []
+            if "min" in stats and "max" in stats:
+                stat_bits.append(f"range {stats['min']} to {stats['max']}")
+            if "mean" in stats:
+                stat_bits.append(f"mean {stats['mean']}")
+            if stat_bits:
+                detail.append(", ".join(stat_bits))
+        top = info.get("categories") or list((info.get("top_values_by_row_count") or {}).keys())
+        if top:
+            detail.append("values: " + ", ".join(str(v) for v in top[:6]))
+        lines.append(f"- {col_name}: " + " | ".join(detail))
+
+    shape = table_profile.get("shape") or {}
+    rows = shape.get("rows", len(df) if df is not None else "?")
+    cols_count = shape.get("columns", len(df.columns) if df is not None else "?")
+
+    return (
+        f"DATASET: {dataset_name}\n"
+        f"SHAPE: {rows} rows x {cols_count} columns\n"
+        f"COLUMNS:\n" + "\n".join(lines) + "\n"
+    )
+
+
+# Ask the configured model for dataset-specific questions; raises on total failure
+def _generate_llm_questions(prompt: str) -> list[str]:
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        return []
+
+    from groq import Groq
+
+    client = Groq(api_key=api_key)
+    system_prompt = (
+        "You are a senior data analyst. Given a dataset profile, write questions that a real "
+        "user of this data would ask to get value from it. Use the exact column names. Be specific "
+        "to this dataset's domain and observed values. Vary the intent: segment rankings, time "
+        "trends, relationships, outliers, and data quality. Never write generic questions. "
+        "Return one question per line, no numbering, no bullets, no quotes, under 120 characters."
+    )
+
+    last_error = None
+    for model in DEFAULT_MODELS:
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.5,
+                max_tokens=400,
+            )
+            content = ""
+            if response.choices:
+                content = response.choices[0].message.content or ""
+            questions = _parse_suggestion_lines(content)
+            if questions:
+                return questions
+        except Exception as exc:  # try the next model
+            last_error = exc
+
+    if last_error is not None:
+        raise last_error
+    return []
+
+
+@app.route("/api/suggestions", methods=["POST"])
+def api_suggestions():
+    """Generate (and cache) dataset-specific question suggestions via the model."""
+    session_id = get_session_id_from_request()
+    sess = get_session(session_id)
+
+    payload = request.get_json(silent=True) or {}
+    dataset_name = payload.get("dataset") or sess.get("dataset_name") or ""
+
+    dfs = sess.get("dfs") or {}
+    if not dfs:
+        return jsonify({"questions": [], "cached": False})
+    if dataset_name not in dfs:
+        dataset_name = next(iter(dfs))
+
+    df = dfs[dataset_name]
+    signature = "|".join([
+        str(dataset_name),
+        str(len(df)),
+        str(len(df.columns)),
+        ",".join(sorted(str(c) for c in df.columns)),
+    ])
+
+    with SESSION_LOCK:
+        cache = sess.get("suggestions_cache")
+        if not isinstance(cache, dict):
+            cache = {}
+            sess["suggestions_cache"] = cache
+        if signature in cache:
+            return jsonify({"questions": cache[signature], "cached": True})
+        if sess.get("suggestions_pending") == signature:
+            return jsonify({"questions": [], "cached": False})
+        sess["suggestions_pending"] = signature
+
+    try:
+        prompt = _build_suggestion_prompt(sess, dataset_name)
+        raw_questions = _generate_llm_questions(prompt)
+        questions = _format_suggestion_items(raw_questions)
+        if questions:
+            with SESSION_LOCK:
+                sess.setdefault("suggestions_cache", {})[signature] = questions
+        return jsonify({"questions": questions, "cached": False})
+    except Exception as exc:
+        print(f"[Warning] Suggested question generation failed: {exc}", file=sys.stderr)
+        return jsonify({"questions": [], "cached": False})
+    finally:
+        with SESSION_LOCK:
+            if sess.get("suggestions_pending") == signature:
+                sess["suggestions_pending"] = None
 
 
 @app.route("/api/upload", methods=["POST"])

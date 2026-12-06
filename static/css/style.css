@@ -1031,6 +1031,26 @@ html, body {
   border-color: rgba(59, 130, 246, 0.45);
 }
 
+.suggested-refresh.is-loading {
+  color: var(--accent-primary-light);
+  border-color: rgba(59, 130, 246, 0.45);
+  cursor: progress;
+}
+
+.suggested-refresh.is-loading svg,
+.suggested-refresh.is-loading {
+  animation: suggestedSpin 0.9s linear infinite;
+}
+
+.suggested-refresh:disabled {
+  opacity: 0.7;
+}
+
+@keyframes suggestedSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 /* Chat Message Cards */
 .chat-msg {
   display: flex;

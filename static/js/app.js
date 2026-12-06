@@ -21,6 +21,9 @@
   let activeStreamReader = null;
   let currentProfile = null;
   let suggestedRotate = 0;
+  let llmSuggestionCache = {}; // dataset signature -> model-generated question items
+  let llmSuggestionPending = {}; // dataset signature -> true while a request is running
+  let llmSuggestionAttempted = {}; // dataset signature -> true once the server responded
   let lastSubmittedQuestion = '';
 
   // Configure Markdown rendering options
@@ -547,92 +550,97 @@
     return currentProfile.columns || {};
   }
 
-  // Classify a column so suggestions reference the most useful fields
-  function classifyColumn(info) {
-    const dt = String(info && info.dtype ? info.dtype : '').toLowerCase();
-    if (dt.includes('datetime') || dt.includes('date') || dt.includes('time')) return 'date';
-    const isNumeric = dt.includes('int') || dt.includes('float') || dt.includes('decimal')
-      || dt.includes('double') || (info && info.stats && info.stats.mean !== undefined);
-    if (isNumeric) return 'numeric';
-    return 'categorical';
-  }
-
   // Build dataset-aware suggested questions from the active table's columns
   function buildSuggestedQuestions() {
     const cols = getActiveColumns();
-    const numeric = [];
-    const categorical = [];
-    const dates = [];
+    const meta = getActiveDatasetMeta();
 
-    Object.keys(cols).forEach(name => {
-      const kind = classifyColumn(cols[name]);
-      if (kind === 'numeric') numeric.push(name);
-      else if (kind === 'date') dates.push(name);
-      else categorical.push(name);
+    if (window.CSVInsightsSuggestions && typeof window.CSVInsightsSuggestions.buildLocalSuggestions === 'function') {
+      return window.CSVInsightsSuggestions.buildLocalSuggestions(cols, meta);
+    }
+
+    return [
+      { icon: '📊', label: 'Trend analysis', prompt: 'What are the key trends, patterns, and correlations in this dataset? Generate an interactive chart breakdown.' },
+      { icon: '🔍', label: 'Outlier audit', prompt: 'Analyze the distribution and detect anomalies, extreme outliers, or skew across numeric variables.' },
+      { icon: '🧹', label: 'Data quality check', prompt: 'Check for missing values, duplicates, and data quality issues in this dataset, then summarize what I should fix.' }
+    ];
+  }
+
+  // Identify the active dataset (name + row count) for suggestion generation/caching
+  function getActiveDatasetMeta() {
+    const activeTable = (currentDatasets || []).find(t => t.name === activeTableName) || {};
+    const rowCount = activeTable.rows
+      || (currentProfile && currentProfile.shape && currentProfile.shape.rows)
+      || 0;
+    return { tableName: activeTableName || '', rowCount };
+  }
+
+  function getSuggestionSignature() {
+    const meta = getActiveDatasetMeta();
+    if (window.CSVInsightsSuggestions && typeof window.CSVInsightsSuggestions.buildDatasetSignature === 'function') {
+      return window.CSVInsightsSuggestions.buildDatasetSignature(getActiveColumns(), meta);
+    }
+    return `${meta.tableName}|${meta.rowCount}`;
+  }
+
+  // Model-generated questions first, then local ones, deduplicated
+  function getSuggestionPool() {
+    const local = buildSuggestedQuestions();
+    const llm = llmSuggestionCache[getSuggestionSignature()] || [];
+    const seen = new Set();
+    const pool = [];
+    llm.concat(local).forEach(item => {
+      const key = (item && item.prompt) || '';
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      pool.push(item);
     });
+    return pool;
+  }
 
-    const qs = [];
-
-    if (categorical.length && numeric.length) {
-      qs.push({
-        icon: '📊',
-        label: `Top ${categorical[0]} by ${numeric[0]}`,
-        prompt: `Which ${categorical[0]} has the highest total ${numeric[0]}? Generate a bar chart and explain the top performers.`
-      });
-      qs.push({
-        icon: '⚖️',
-        label: `Average ${numeric[0]} by ${categorical[0]}`,
-        prompt: `Show the average ${numeric[0]} for each ${categorical[0]}, ranked highest to lowest, with a chart.`
-      });
-    }
-
-    if (numeric.length) {
-      qs.push({
-        icon: '🔍',
-        label: `Distribution of ${numeric[0]}`,
-        prompt: `Analyze the distribution of ${numeric[0]}, including outliers, skew, and summary statistics, with a visualization.`
-      });
-    }
-
-    if (numeric.length >= 2) {
-      qs.push({
-        icon: '🔗',
-        label: `${numeric[0]} vs ${numeric[1]}`,
-        prompt: `What is the correlation between ${numeric[0]} and ${numeric[1]}? Show a scatter plot and interpret the relationship.`
-      });
-    }
-
-    if (dates.length && numeric.length) {
-      qs.push({
-        icon: '📈',
-        label: `${numeric[0]} over time`,
-        prompt: `Plot the trend of ${numeric[0]} over ${dates[0]} and highlight the key changes.`
-      });
-    }
-
-    if (categorical.length >= 2) {
-      qs.push({
-        icon: '🧩',
-        label: `${categorical[0]} vs ${categorical[1]}`,
-        prompt: `Compare ${categorical[1]} segments across ${categorical[0]} and identify the top-performing combinations.`
-      });
-    }
-
-    qs.push({
-      icon: '🧹',
-      label: 'Data quality check',
-      prompt: 'Check for missing values, duplicates, and data quality issues in this dataset, then summarize what I should fix.'
+  function setSuggestionLoading(isLoading) {
+    [btnRefreshSuggestions, btnRefreshSidebarSuggestions].forEach(btn => {
+      if (!btn) return;
+      btn.classList.toggle('is-loading', isLoading);
+      btn.disabled = isLoading;
+      btn.title = isLoading ? 'Generating tailored questions…' : 'Show different suggestions';
     });
+  }
 
-    if (!qs.length) {
-      return [
-        { icon: '📊', label: 'Trend analysis', prompt: 'What are the key trends, patterns, and correlations in this dataset? Generate an interactive chart breakdown.' },
-        { icon: '🔍', label: 'Outlier audit', prompt: 'Analyze the distribution and detect anomalies, extreme outliers, or skew across numeric variables.' },
-        { icon: '🧹', label: 'Data quality check', prompt: 'Check for missing values, duplicates, and data quality issues in this dataset, then summarize what I should fix.' }
-      ];
+  // One model call per dataset; results are cached and merged ahead of local questions
+  async function fetchLlmSuggestions() {
+    if (!currentDatasets || currentDatasets.length === 0) return;
+    const sig = getSuggestionSignature();
+    if (llmSuggestionCache[sig] || llmSuggestionAttempted[sig] || llmSuggestionPending[sig]) return;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    llmSuggestionPending[sig] = true;
+    setSuggestionLoading(true);
+    try {
+      const res = await apiFetch('/api/suggestions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataset: activeTableName }),
+        signal: controller.signal
+      });
+      if (res.ok) {
+        llmSuggestionAttempted[sig] = true;
+        const data = await res.json();
+        const items = (data.questions || []).filter(q => q && q.prompt);
+        if (items.length) {
+          llmSuggestionCache[sig] = items;
+          suggestedRotate = 0;
+          renderSuggestedQuestions();
+        }
+      }
+    } catch (suggestionErr) {
+      console.warn('Suggested question generation failed:', suggestionErr);
+    } finally {
+      clearTimeout(timeoutId);
+      delete llmSuggestionPending[sig];
+      setSuggestionLoading(false);
     }
-
-    return qs;
   }
 
   // Render the dataset-view (sidebar) suggested insights list
@@ -645,7 +653,7 @@
       return;
     }
 
-    const all = buildSuggestedQuestions();
+    const all = getSuggestionPool();
     if (!all.length) {
       sidebarSuggestionsCard.style.display = 'none';
       return;
@@ -682,10 +690,11 @@
     });
   }
 
-  // Rotate both suggestion surfaces together
+  // Rotate both suggestion surfaces instantly, then enrich with model questions once per dataset
   function refreshSuggestions() {
     suggestedRotate += 1;
     renderSuggestedQuestions();
+    fetchLlmSuggestions();
   }
 
   // Render dataset-aware suggestion chips above the input (no-op when no data loaded)
@@ -699,7 +708,7 @@
       return;
     }
 
-    const all = buildSuggestedQuestions();
+    const all = getSuggestionPool();
     if (!all.length) {
       suggestedQuestions.style.display = 'none';
       return;
