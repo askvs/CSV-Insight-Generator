@@ -5,7 +5,9 @@ services:
     region: singapore
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn server:app --worker-class gthread --workers 2 --threads 4 --timeout 180 --bind 0.0.0.0:$PORT
+    # Session state (active analyses, cancel events, background agent threads)
+    # lives in-process, so keep a single worker and use threads for concurrency.
+    startCommand: gunicorn server:app --worker-class gthread --workers 1 --threads 8 --timeout 180 --bind 0.0.0.0:$PORT
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9

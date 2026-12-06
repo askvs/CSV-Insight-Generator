@@ -67,6 +67,35 @@ def _get_session_path(session_id: str) -> str:
     return os.path.join(SESSIONS_DIR, f"{safe_name}.pkl")
 
 
+def _restore_session_from_disk(path: str, disk_mtime_ns: int | None = None) -> dict[str, Any]:
+    """Load a persisted session and rebuild its in-process runtime pieces."""
+    with open(path, "rb") as f:
+        loaded_data = pickle.load(f)
+    loaded_data["last_accessed"] = time.time()
+    # Reconstruct sandbox namespace and agent instance if missing
+    if loaded_data.get("dfs") and not loaded_data.get("namespace"):
+        try:
+            loaded_data["namespace"] = create_namespace(loaded_data["dfs"])
+        except Exception:
+            loaded_data["namespace"] = None
+    if not loaded_data.get("agent"):
+        try:
+            loaded_data["agent"] = CSVInsightAgent()
+        except Exception:
+            loaded_data["agent"] = None
+
+    # Initialize threading cancel event for running agent tasks
+    if not loaded_data.get("cancel_event"):
+        loaded_data["cancel_event"] = threading.Event()
+
+    # Track which on-disk version this copy came from so a newer save by
+    # another worker process can be detected later.
+    loaded_data["_saved_mtime_ns"] = (
+        disk_mtime_ns if disk_mtime_ns is not None else os.stat(path).st_mtime_ns
+    )
+    return loaded_data
+
+
 def save_session(session_id: str) -> None:
     if not session_id:
         return
@@ -115,40 +144,56 @@ def save_session(session_id: str) -> None:
             except Exception:
                 pass
         print(f"[Warning] Failed to persist session {session_id} to disk: {e}", file=sys.stderr)
+        return
+
+    # Remember the version this process now has, so get_session() does not
+    # needlessly reload our own write.
+    try:
+        saved_mtime_ns = os.stat(path).st_mtime_ns
+    except OSError:
+        return
+    with SESSION_LOCK:
+        current = SESSION_STORE.get(session_id)
+        if current is not None:
+            current["_saved_mtime_ns"] = saved_mtime_ns
 
 
 def get_session(session_id: str) -> dict[str, Any]:
-    """Retrieve an active session from RAM, or restore it from disk cache."""
+    """Retrieve an active session from RAM, or restore it from disk cache.
+
+    The disk cache is authoritative across processes: when the app runs under
+    multiple worker processes (e.g. Gunicorn), a page load can cache an empty
+    session in one worker while the upload populates another. A newer on-disk
+    snapshot must therefore replace a stale in-memory copy.
+    """
     with SESSION_LOCK:
+        path = _get_session_path(session_id)
+        try:
+            disk_mtime_ns = os.stat(path).st_mtime_ns
+        except OSError:
+            disk_mtime_ns = None
+
         if session_id in SESSION_STORE:
-            SESSION_STORE[session_id]["last_accessed"] = time.time()
-            return SESSION_STORE[session_id]
+            sess = SESSION_STORE[session_id]
+            cached_mtime_ns = sess.get("_saved_mtime_ns") or 0
+            if disk_mtime_ns is not None and disk_mtime_ns > cached_mtime_ns:
+                try:
+                    loaded_data = _restore_session_from_disk(path, disk_mtime_ns)
+                    SESSION_STORE[session_id] = loaded_data
+                    return loaded_data
+                except Exception as e:
+                    print(f"[Warning] Could not restore session {session_id} from disk: {e}", file=sys.stderr)
+                    # Do not retry the same unreadable snapshot on every request.
+                    sess["_saved_mtime_ns"] = disk_mtime_ns
+            sess["last_accessed"] = time.time()
+            return sess
 
         # Attempt to restore cached session from disk
-        path = _get_session_path(session_id)
-        if os.path.exists(path):
+        if disk_mtime_ns is not None:
             try:
-                with open(path, "rb") as f:
-                    loaded_data = pickle.load(f)
-                loaded_data["last_accessed"] = time.time()
-                # Reconstruct sandbox namespace and agent instance if missing
-                if loaded_data.get("dfs") and not loaded_data.get("namespace"):
-                    try:
-                        loaded_data["namespace"] = create_namespace(loaded_data["dfs"])
-                    except Exception:
-                        loaded_data["namespace"] = None
-                if not loaded_data.get("agent"):
-                    try:
-                        loaded_data["agent"] = CSVInsightAgent()
-                    except Exception:
-                        loaded_data["agent"] = None
-
-                # Initialize threading cancel event for running agent tasks
-                if not loaded_data.get("cancel_event"):
-                    loaded_data["cancel_event"] = threading.Event()
-
+                loaded_data = _restore_session_from_disk(path, disk_mtime_ns)
                 SESSION_STORE[session_id] = loaded_data
-                return SESSION_STORE[session_id]
+                return loaded_data
             except Exception as e:
                 print(f"[Warning] Could not restore session {session_id} from disk: {e}", file=sys.stderr)
 
@@ -167,6 +212,7 @@ def get_session(session_id: str) -> dict[str, Any]:
             "cancel_event": threading.Event(),
             "created_at": time.time(),
             "last_accessed": time.time(),
+            "_saved_mtime_ns": disk_mtime_ns or 0,
         }
         return SESSION_STORE[session_id]
 
