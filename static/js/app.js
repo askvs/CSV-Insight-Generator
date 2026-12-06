@@ -72,8 +72,12 @@
   const suggestedQuestions = document.getElementById('suggestedQuestions');
   const suggestedChips = document.getElementById('suggestedChips');
   const btnRefreshSuggestions = document.getElementById('btnRefreshSuggestions');
+  const sidebarSuggestionsCard = document.getElementById('sidebarSuggestionsCard');
+  const sidebarSuggestionList = document.getElementById('sidebarSuggestionList');
+  const btnRefreshSidebarSuggestions = document.getElementById('btnRefreshSidebarSuggestions');
 
   const btnExportCsv = document.getElementById('btnExportCsv');
+  const btnThemeToggle = document.getElementById('btnThemeToggle');
 
   const btnExportPdf = document.getElementById('btnExportPdf');
   const btnExportNb = document.getElementById('btnExportNb');
@@ -85,6 +89,68 @@
   const headerActionsMenu = document.getElementById('headerActionsMenu');
   const mobileTabbar = document.getElementById('mobileTabbar');
   const srAnnouncer = document.getElementById('srAnnouncer');
+
+  // ── Theme (light/dark) management ─────────────────────────────
+  const THEME_KEY = 'csv_insight_theme';
+
+  function getTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  }
+
+  function isDarkTheme() {
+    return getTheme() === 'dark';
+  }
+
+  // Re-color any already-rendered Plotly charts to match the active theme
+  function rethemeCharts(theme) {
+    const paper = theme === 'dark' ? '#151821' : '#FFFFFF';
+    const fontColor = theme === 'dark' ? '#B6BECD' : '#475569';
+    document.querySelectorAll('.plotly-embed').forEach(el => {
+      try {
+        if (typeof Plotly !== 'undefined' && el.data) {
+          Plotly.relayout(el, {
+            paper_bgcolor: paper,
+            plot_bgcolor: paper,
+            'font.color': fontColor
+          });
+        }
+      } catch (e) {}
+    });
+  }
+
+  function applyTheme(theme, persist = true) {
+    if (theme === 'dark') {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+
+    const label = btnThemeToggle ? btnThemeToggle.querySelector('.theme-toggle-label') : null;
+    if (label) label.textContent = theme === 'dark' ? 'Light' : 'Dark';
+
+    if (btnThemeToggle) {
+      btnThemeToggle.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+      btnThemeToggle.setAttribute('title', theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+    }
+
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0F1117' : '#FFFFFF');
+
+    if (persist) {
+      try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
+    }
+
+    rethemeCharts(theme);
+  }
+
+  if (btnThemeToggle) {
+    btnThemeToggle.addEventListener('click', () => {
+      applyTheme(isDarkTheme() ? 'light' : 'dark');
+    });
+  }
+
+  // Sync toggle label/state with the theme applied before first paint
+  applyTheme(getTheme(), false);
 
   // Status pill text swap with soft fade + screen-reader announcement
   let pillSwapTimer = null;
@@ -568,8 +634,62 @@
     return qs;
   }
 
+  // Render the dataset-view (sidebar) suggested insights list
+  function renderSidebarSuggestions() {
+    if (!sidebarSuggestionsCard || !sidebarSuggestionList) return;
+
+    if (!currentDatasets || currentDatasets.length === 0 || !currentProfile) {
+      sidebarSuggestionsCard.style.display = 'none';
+      sidebarSuggestionList.innerHTML = '';
+      return;
+    }
+
+    const all = buildSuggestedQuestions();
+    if (!all.length) {
+      sidebarSuggestionsCard.style.display = 'none';
+      return;
+    }
+
+    const visibleCount = Math.min(5, all.length);
+    const shown = [];
+    for (let i = 0; i < visibleCount; i++) {
+      shown.push(all[(i + suggestedRotate) % all.length]);
+    }
+
+    sidebarSuggestionsCard.style.display = 'flex';
+    sidebarSuggestionList.innerHTML = '';
+
+    shown.forEach(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sidebar-suggestion-item';
+      btn.title = item.prompt;
+      btn.innerHTML = `<span class="ss-icon">${item.icon}</span><span class="ss-label">${escapeHtml(item.label)}</span><span class="ss-arrow" aria-hidden="true">→</span>`;
+      btn.addEventListener('click', () => {
+        questionInput.value = item.prompt;
+        questionInput.dispatchEvent(new Event('input'));
+        setMobileView('chat');
+        scrollToBottom();
+        if (isAgentAnalyzing) {
+          showToast('Stop the current analysis before sending a new question.', 'info');
+          questionInput.focus();
+          return;
+        }
+        chatForm.dispatchEvent(new Event('submit'));
+      });
+      sidebarSuggestionList.appendChild(btn);
+    });
+  }
+
+  // Rotate both suggestion surfaces together
+  function refreshSuggestions() {
+    suggestedRotate += 1;
+    renderSuggestedQuestions();
+  }
+
   // Render dataset-aware suggestion chips above the input (no-op when no data loaded)
   function renderSuggestedQuestions() {
+    renderSidebarSuggestions();
     if (!suggestedQuestions || !suggestedChips) return;
 
     if (!currentDatasets || currentDatasets.length === 0) {
@@ -615,10 +735,10 @@
   }
 
   if (btnRefreshSuggestions) {
-    btnRefreshSuggestions.addEventListener('click', () => {
-      suggestedRotate += 1;
-      renderSuggestedQuestions();
-    });
+    btnRefreshSuggestions.addEventListener('click', refreshSuggestions);
+  }
+  if (btnRefreshSidebarSuggestions) {
+    btnRefreshSidebarSuggestions.addEventListener('click', refreshSuggestions);
   }
 
   // Render dataset profile telemetry and summary cards
@@ -1156,9 +1276,12 @@
 
               const figure = c.figure;
               figure.layout = figure.layout || {};
-              figure.layout.paper_bgcolor = figure.layout.paper_bgcolor || '#FFFFFF';
-              figure.layout.plot_bgcolor = figure.layout.plot_bgcolor || '#FFFFFF';
-              figure.layout.font = figure.layout.font || { family: 'Inter, sans-serif', color: '#475569', size: 11 };
+              const darkChart = isDarkTheme();
+              const chartBg = darkChart ? '#151821' : '#FFFFFF';
+              const chartFont = darkChart ? '#B6BECD' : '#475569';
+              figure.layout.paper_bgcolor = figure.layout.paper_bgcolor || chartBg;
+              figure.layout.plot_bgcolor = figure.layout.plot_bgcolor || chartBg;
+              figure.layout.font = figure.layout.font || { family: 'Inter, sans-serif', color: chartFont, size: 11 };
               figure.layout.margin = figure.layout.margin || { l: 50, r: 25, t: 40, b: 50 };
 
               Plotly.newPlot(plotDiv, figure.data, figure.layout, {
